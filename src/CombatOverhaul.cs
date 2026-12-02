@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using HarmonyLib;
 using Newtonsoft.Json.Linq;
@@ -23,16 +24,40 @@ public static class CombatOverhaul
         return item.Attributes?["ArrowVelocity"].Exists == true;
     }
 
-    // spears and such keep a ThrowAttack somewhere in their modes, just grab the first one
+    // spears keep a ThrowAttack per mode (Modes.dynamic, Modes.throw...), use the one the player has selected
     public static JsonObject? Throw(Item item)
     {
-        JToken? token = item.Attributes?.Token?.SelectToken("$..ThrowAttack");
+        JToken? attributes = item.Attributes?.Token;
+        if (attributes == null)
+        {
+            return null;
+        }
+
+        string? mode = CurrentMode(item);
+        JToken? token = mode == null ? null : attributes["Modes"]?[mode]?["ThrowAttack"];
+
+        // no modes, or couldn't read the active one, settle for any ThrowAttack
+        token ??= attributes.SelectTokens("$..ThrowAttack").FirstOrDefault();
         if (token == null)
         {
             return null;
         }
 
         return new JsonObject(token);
+    }
+
+    // MeleeWeapon.ClientModes.CurrentModeCode, client side only, null if it isn't there
+    private static string? CurrentMode(Item item)
+    {
+        try
+        {
+            object? modes = item.GetType().GetProperty("ClientModes")?.GetValue(item);
+            return modes?.GetType().GetProperty("CurrentModeCode")?.GetValue(modes) as string;
+        }
+        catch
+        {
+            return null;
+        }
     }
 
     // how fast it leaves
@@ -78,9 +103,40 @@ public static class CombatOverhaul
             return "combatoverhaul:arrow-flint";
         }
 
-        // spears say it themselves, like combatoverhaul:spear-generic-{material}
-        string code = item.Attributes?.Token?.SelectToken("$..EntityCode")?.ToString() ?? "";
+        // spears say it in their CombatOverhaul:Projectile behavior, Stats.EntityCode, same thing CO spawns
+        string? code = BehaviorEntityCode(item);
+        if (!string.IsNullOrEmpty(code))
+        {
+            return code;
+        }
+
+        // otherwise maybe it's in the attributes, like combatoverhaul:spear-generic-{material}
+        code = item.Attributes?.Token?.SelectTokens("$..EntityCode").FirstOrDefault()?.ToString() ?? "";
         return code.Replace("{material}", item.Variant["material"]);
+    }
+
+    // ProjectileBehavior.Stats.EntityCode by reflection, variants are already filled in by then
+    private static string? BehaviorEntityCode(Item item)
+    {
+        foreach (CollectibleBehavior behavior in item.CollectibleBehaviors ?? Array.Empty<CollectibleBehavior>())
+        {
+            if (behavior.GetType().Name != "ProjectileBehavior")
+            {
+                continue;
+            }
+
+            try
+            {
+                object? stats = behavior.GetType().GetProperty("Stats")?.GetValue(behavior);
+                return stats?.GetType().GetProperty("EntityCode")?.GetValue(stats) as string;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        return null;
     }
 }
 
